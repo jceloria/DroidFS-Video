@@ -2,6 +2,11 @@ name: Build APKs
 
 on:
   workflow_dispatch:
+    inputs:
+      all_abis:
+        description: Build all four ABIs instead of only arm64-v8a
+        type: boolean
+        default: false
   push:
     branches:
       - droidfs-video
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        abi: ${{ fromJSON((github.event_name == 'push' && github.ref_type == 'branch' && '["arm64-v8a"]') || '["arm64-v8a","armeabi-v7a","x86_64","x86"]') }}
+        abi: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.all_abis && '["arm64-v8a","armeabi-v7a","x86_64","x86"]') || '["arm64-v8a"]') }}
 
     steps:
       - name: Check out source and submodules
@@ -49,10 +54,10 @@ jobs:
         with:
           node-version: "22"
 
+      # The Gradle cache is only saved by builds of the default branch. Tag
+      # builds restore it, so they rarely need to download from Maven Central.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
 
       - name: Install native build prerequisites
         run: |
@@ -65,10 +70,38 @@ jobs:
             "ndk;28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
+      # The native libraries only change when their submodule, build script or
+      # toolchain changes, so their build output is cached under those keys.
+      # Like the Gradle cache, tag builds can only restore what a build of the
+      # default branch saved.
+      - name: Compute native build cache keys
+        id: native-keys
+        shell: bash
+        run: |
+          ndk="$(basename "$ANDROID_NDK_HOME")"
+          echo "ffmpeg=ffmpeg-${{ matrix.abi }}-ndk$ndk-$(git rev-parse HEAD:app/ffmpeg/ffmpeg)-${{ hashFiles('app/ffmpeg/build.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "gocryptfs=libgocryptfs-${{ matrix.abi }}-ndk$ndk-$(go env GOVERSION)-$(git rev-parse HEAD:app/libgocryptfs)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached FFmpeg build
+        id: ffmpeg-cache
+        uses: actions/cache@v6
+        with:
+          path: app/ffmpeg/build/${{ matrix.abi }}
+          key: ${{ steps.native-keys.outputs.ffmpeg }}
+
       - name: Build FFmpeg for ${{ matrix.abi }}
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: ./app/ffmpeg/build.sh "${{ matrix.abi }}"
 
+      - name: Restore cached libgocryptfs build
+        id: gocryptfs-cache
+        uses: actions/cache@v6
+        with:
+          path: app/libgocryptfs/build/${{ matrix.abi }}
+          key: ${{ steps.native-keys.outputs.gocryptfs }}
+
       - name: Build libgocryptfs for ${{ matrix.abi }}
+        if: steps.gocryptfs-cache.outputs.cache-hit != 'true'
         run: ./app/libgocryptfs/build.sh "${{ matrix.abi }}"
 
       - name: Build unsigned release APK
