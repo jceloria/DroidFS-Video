@@ -534,7 +534,9 @@ class VideoPlayer : FileViewerActivity() {
             }
         }
         dialog = builder.show()
-        discovery.start()
+        if (!discovery.start()) {
+            dialog?.setTitle(R.string.cast_unavailable)
+        }
     }
 
     private fun startCasting(renderer: RendererItem) {

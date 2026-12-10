@@ -355,6 +355,7 @@
     <string name="cast">Cast</string>
     <string name="cast_searching">Searching for cast devices…</string>
     <string name="cast_to">Cast to</string>
+    <string name="cast_unavailable">Cast discovery is not available</string>
     <string name="cast_stop">Stop casting</string>
     <string name="casting_to">Casting to %s</string>
     <string name="cast_failed">Casting failed. Playing on this device instead.</string>
