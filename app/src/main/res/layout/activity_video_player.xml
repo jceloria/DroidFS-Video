@@ -28,6 +28,34 @@
             android:layout_gravity="center"
             android:visibility="gone" />
 
+        <LinearLayout
+            android:id="@+id/cast_overlay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/icon_cast_connected"
+                app:tint="@color/neutralIconTint" />
+
+            <TextView
+                android:id="@+id/text_cast_device"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:textColor="@color/neutralIconTint"
+                android:textSize="16sp" />
+
+        </LinearLayout>
+
         <sushi.hardcore.droidfs.widgets.DoubleTapOverlay
             android:id="@+id/double_tap_overlay"
             android:layout_width="match_parent"
@@ -301,19 +329,28 @@
             android:layout_height="wrap_content"
             android:singleLine="true"
             android:ellipsize="end"
+            android:gravity="center_vertical"
             android:textSize="@dimen/title_file_name_text_size"
             android:textColor="@color/white"
             android:layout_alignParentStart="true"
-            android:layout_toStartOf="@id/rotate_button"
-            android:layout_centerVertical="true"/>
+            android:layout_toStartOf="@id/cast_button"
+            android:layout_alignTop="@id/rotate_button"
+            android:layout_alignBottom="@id/rotate_button"/>
+
+        <ImageButton
+            android:id="@+id/cast_button"
+            style="@style/ExoMediaButton"
+            android:contentDescription="@string/cast"
+            android:src="@drawable/icon_cast"
+            app:tint="@color/neutralIconTint"
+            android:layout_toStartOf="@id/rotate_button"/>
 
         <ImageButton
             android:id="@+id/rotate_button"
             style="@style/ExoMediaButton"
             android:src="@drawable/icon_screen_rotation"
             app:tint="@color/neutralIconTint"
-            android:layout_alignParentEnd="true"
-            android:layout_centerVertical="true"/>
+            android:layout_alignParentEnd="true"/>
 
     </RelativeLayout>
 

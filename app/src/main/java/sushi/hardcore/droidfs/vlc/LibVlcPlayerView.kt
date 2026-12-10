@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.RendererItem
 import org.videolan.libvlc.util.VLCVideoLayout
 import sushi.hardcore.droidfs.BuildConfig
 import sushi.hardcore.droidfs.file_viewers.VlcMediaSource
@@ -48,6 +49,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
     private var libVlc: LibVLC? = null
     private var player: MediaPlayer? = null
     private var mediaSource: VlcMediaSource? = null
+    private var renderer: RendererItem? = null
     private var paused = true
     private var hasFile = false
     private var playbackAttemptActive = false
@@ -104,7 +106,11 @@ class LibVlcPlayerView @JvmOverloads constructor(
         val options = arrayListOf(
             "--no-video-title-show",
             "--audio-time-stretch",
-            "--file-caching=750"
+            "--file-caching=750",
+            // keep the cast session alive between playlist items
+            "--sout-keep",
+            // no LibVLC dialog provider is registered, so this question would always fail the cast
+            "--sout-chromecast-show-perf-warning=0"
         )
         val vlc = LibVLC(appContext, options)
         val mediaPlayer = MediaPlayer(vlc)
@@ -171,6 +177,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         }
         mediaSource?.close()
         mediaSource = null
+        renderer = null
         playbackAttemptActive = false
         playbackStarted = false
         libVlc?.release()
@@ -430,6 +437,22 @@ class LibVlcPlayerView @JvmOverloads constructor(
     fun seekTo(positionMs: Long) {
         player?.setTime(positionMs.coerceAtLeast(0))
     }
+
+    fun createRendererDiscovery(onRenderersChanged: (List<RendererItem>) -> Unit): VlcRendererDiscovery? {
+        return libVlc?.let { VlcRendererDiscovery(context, it, onRenderersChanged) }
+    }
+
+    fun setRenderer(item: RendererItem?) {
+        val mediaPlayer = player ?: return
+        if (renderer != null && item != null) {
+            // LibVLC 3 can't switch directly from one renderer to another
+            mediaPlayer.setRenderer(null)
+        }
+        mediaPlayer.setRenderer(item)
+        renderer = item
+    }
+
+    fun isCasting() = renderer != null
 
     fun isPaused() = paused
     fun currentPositionMs() = player?.time?.coerceAtLeast(0) ?: 0

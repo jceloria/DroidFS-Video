@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
@@ -44,6 +45,8 @@ class VolumeManagerApp : Application(), DefaultLifecycleObserver {
     private val usfKeepOpen by usfKeepOpenDelegate
     var isExporting = false
     var isStartingExternalApp = false
+    var isCasting = false
+        private set
     val volumeManager = VolumeManager(this).also {
         it.observe(object : VolumeManager.Observer {
             override fun onVolumeStateChanged(volume: VolumeData) {
@@ -83,6 +86,19 @@ class VolumeManagerApp : Application(), DefaultLifecycleObserver {
         }
     }
 
+    /**
+     * While casting, volumes are kept open when the app goes in background so that
+     * playback can continue with the screen off. When casting stops in background,
+     * the usual auto-locking is applied.
+     */
+    fun setCastingActive(casting: Boolean) {
+        isCasting = casting
+        if (!casting && !usfBackground &&
+            !ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            volumeManager.closeAll()
+        }
+    }
+
     private fun stopKeepAliveService() {
         stopService(Intent(this, KeepAliveService::class.java))
     }
@@ -93,7 +109,7 @@ class VolumeManagerApp : Application(), DefaultLifecycleObserver {
 
     override fun onStop(owner: LifecycleOwner) {
         if (!isStartingExternalApp) {
-            if (!usfBackground) {
+            if (!usfBackground && !isCasting) {
                 volumeManager.closeAll()
             }
             if (!usfBackground || !isExporting) {
