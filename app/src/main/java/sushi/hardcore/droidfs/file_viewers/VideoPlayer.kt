@@ -108,6 +108,8 @@ class VideoPlayer : FileViewerActivity() {
             windowInsets
         }
 
+        binding.castButton.visibility =
+            if (sharedPrefs.getBoolean(PREF_UNSAFE_CAST, false)) View.VISIBLE else View.GONE
         binding.castButton.setOnClickListener {
             showCastDialog()
         }
@@ -519,7 +521,7 @@ class VideoPlayer : FileViewerActivity() {
      * @return the running discovery, or null if LibVLC can't search for cast devices
      */
     private fun startCastDiscovery(): VlcRendererDiscovery? {
-        if (!playerInitialized) {
+        if (!playerInitialized || !sharedPrefs.getBoolean(PREF_UNSAFE_CAST, false)) {
             return null
         }
         val discovery = rendererDiscovery ?: binding.videoPlayer.createRendererDiscovery() ?: return null
@@ -840,6 +842,7 @@ class VideoPlayer : FileViewerActivity() {
         private const val PREF_SCALING_MODE = "videoScalingMode"
         private const val PREF_PLAYBACK_RATE = "videoPlaybackRate"
         private const val PREF_UNSAFE_EXTERNAL_OPEN = "usf_open"
+        private const val PREF_UNSAFE_CAST = "usf_cast"
         private const val REPEAT_MODE_OFF = 0
         private const val REPEAT_MODE_ONE = 1
         private const val REPEAT_MODE_ALL = 2

@@ -362,4 +362,6 @@
     <string name="cast_notification_channel">Casting</string>
     <string name="cast_notification_text">The volume stays open while casting.</string>
     <string name="smooth_slo_mo_unavailable_casting">Smooth Slo-Mo is not available while casting.</string>
+    <string name="usf_cast">Allow casting videos</string>
+    <string name="usf_cast_summary">Stream decrypted videos to Chromecast and Android TV devices on the local network</string>
 </resources>
