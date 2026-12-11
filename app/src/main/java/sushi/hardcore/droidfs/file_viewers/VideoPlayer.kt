@@ -192,6 +192,9 @@ class VideoPlayer : FileViewerActivity() {
         updateAbRepeatUi()
         updateCastUi()
         CastingService.onStopRequested = castStopListener
+        // cast devices can take a while to answer: search now so that the list is
+        // already filled when the cast button is pressed
+        startCastDiscovery()
         loadCurrentFile()
         lifecycleScope.launch {
             createPlaylist()
@@ -201,10 +204,22 @@ class VideoPlayer : FileViewerActivity() {
 
     override fun getFileType() = "video"
 
+    override fun onStart() {
+        super.onStart()
+        if (castDeviceName == null) {
+            startCastDiscovery()
+        }
+    }
+
+    override fun onStop() {
+        // don't keep searching (and holding the multicast lock) in background
+        stopCastDiscovery()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(refreshControls)
-        rendererDiscovery?.stop()
-        rendererDiscovery = null
+        stopCastDiscovery()
         if (CastingService.onStopRequested === castStopListener) {
             CastingService.onStopRequested = null
         }
@@ -500,22 +515,41 @@ class VideoPlayer : FileViewerActivity() {
         )
     }
 
+    /**
+     * @return the running discovery, or null if LibVLC can't search for cast devices
+     */
+    private fun startCastDiscovery(): VlcRendererDiscovery? {
+        if (!playerInitialized) {
+            return null
+        }
+        val discovery = rendererDiscovery ?: binding.videoPlayer.createRendererDiscovery() ?: return null
+        rendererDiscovery = discovery
+        return if (discovery.start()) discovery else null
+    }
+
+    private fun stopCastDiscovery() {
+        rendererDiscovery?.let {
+            it.onRenderersChanged = null
+            it.stop()
+        }
+        rendererDiscovery = null
+    }
+
     private fun showCastDialog() {
         if (!playerInitialized) {
             return
         }
-        rendererDiscovery?.stop()
+        val discovery = startCastDiscovery()
         val renderers = ArrayList<RendererItem>()
         val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
         var dialog: AlertDialog? = null
-        val discovery = binding.videoPlayer.createRendererDiscovery { items ->
+        val showRenderers: (List<RendererItem>) -> Unit = { items ->
             renderers.clear()
             renderers.addAll(items)
             adapter.clear()
             adapter.addAll(items.map { it.displayName })
             dialog?.setTitle(if (items.isEmpty()) R.string.cast_searching else R.string.cast_to)
-        } ?: return
-        rendererDiscovery = discovery
+        }
         val builder = MaterialAlertDialogBuilder(this)
             .setTitle(R.string.cast_searching)
             .setAdapter(adapter) { _, which ->
@@ -523,9 +557,10 @@ class VideoPlayer : FileViewerActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .setOnDismissListener {
-                discovery.stop()
-                if (rendererDiscovery === discovery) {
-                    rendererDiscovery = null
+                discovery?.onRenderersChanged = null
+                if (castDeviceName != null) {
+                    // nothing left to search for until the picker is opened again
+                    stopCastDiscovery()
                 }
             }
         if (castDeviceName != null) {
@@ -533,9 +568,13 @@ class VideoPlayer : FileViewerActivity() {
                 stopCasting(pausePlayback = false)
             }
         }
-        dialog = builder.show()
-        if (!discovery.start()) {
-            dialog?.setTitle(R.string.cast_unavailable)
+        val shownDialog = builder.show()
+        dialog = shownDialog
+        if (discovery == null) {
+            shownDialog.setTitle(R.string.cast_unavailable)
+        } else {
+            showRenderers(discovery.currentRenderers())
+            discovery.onRenderersChanged = showRenderers
         }
     }
 

@@ -438,8 +438,8 @@ class LibVlcPlayerView @JvmOverloads constructor(
         player?.setTime(positionMs.coerceAtLeast(0))
     }
 
-    fun createRendererDiscovery(onRenderersChanged: (List<RendererItem>) -> Unit): VlcRendererDiscovery? {
-        return libVlc?.let { VlcRendererDiscovery(context, it, onRenderersChanged) }
+    fun createRendererDiscovery(): VlcRendererDiscovery? {
+        return libVlc?.let { VlcRendererDiscovery(context, it) }
     }
 
     fun setRenderer(item: RendererItem?) {
