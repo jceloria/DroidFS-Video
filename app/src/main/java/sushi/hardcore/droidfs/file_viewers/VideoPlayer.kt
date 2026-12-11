@@ -7,8 +7,10 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.SeekBar
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -17,10 +19,14 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.videolan.libvlc.RendererItem
+import sushi.hardcore.droidfs.CastingService
 import sushi.hardcore.droidfs.R
+import sushi.hardcore.droidfs.VolumeManagerApp
 import sushi.hardcore.droidfs.databinding.ActivityVideoPlayerBinding
 import sushi.hardcore.droidfs.widgets.PlayerControl
 import sushi.hardcore.droidfs.widgets.PlayerControlFeedbackListener
+import sushi.hardcore.droidfs.vlc.VlcRendererDiscovery
 import sushi.hardcore.droidfs.vlc.VlcScalingMode
 import java.io.File
 import kotlin.math.roundToInt
@@ -38,6 +44,10 @@ class VideoPlayer : FileViewerActivity() {
     private var smoothSloMoEnabled = false
     private var abStartMs: Long? = null
     private var abEndMs: Long? = null
+    private var rendererDiscovery: VlcRendererDiscovery? = null
+    private var castDeviceName: String? = null
+    private var lastPositionMs = 0L
+    private val castStopListener = { stopCasting(pausePlayback = true) }
 
     private val hideControlFeedback = Runnable {
         binding.gestureFeedback.visibility = View.GONE
@@ -81,7 +91,15 @@ class VideoPlayer : FileViewerActivity() {
         binding.videoPlayer.onHideControls = { setControlsVisible(false) }
         binding.videoPlayer.onPlaybackEnded = { onPlaybackEnded() }
         binding.videoPlayer.onPlaybackError = {
-            showPlaybackError(getString(R.string.video_load_failed))
+            if (castDeviceName == null) {
+                showPlaybackError(getString(R.string.video_load_failed))
+            } else {
+                stopCasting(pausePlayback = false)
+                Toast.makeText(this, R.string.cast_failed, Toast.LENGTH_LONG).show()
+                if (!isFinishing) {
+                    loadCurrentFile(lastPositionMs.takeIf { it > 0 })
+                }
+            }
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.videoControls) { view, windowInsets ->
@@ -90,6 +108,11 @@ class VideoPlayer : FileViewerActivity() {
             windowInsets
         }
 
+        binding.castButton.visibility =
+            if (sharedPrefs.getBoolean(PREF_UNSAFE_CAST, false)) View.VISIBLE else View.GONE
+        binding.castButton.setOnClickListener {
+            showCastDialog()
+        }
         binding.rotateButton.setOnClickListener {
             orientationLocked = true
             requestedOrientation =
@@ -169,6 +192,11 @@ class VideoPlayer : FileViewerActivity() {
         updateSmoothSloMoButton()
         updateOrientationLockButton()
         updateAbRepeatUi()
+        updateCastUi()
+        CastingService.onStopRequested = castStopListener
+        // cast devices can take a while to answer: search now so that the list is
+        // already filled when the cast button is pressed
+        startCastDiscovery()
         loadCurrentFile()
         lifecycleScope.launch {
             createPlaylist()
@@ -178,16 +206,39 @@ class VideoPlayer : FileViewerActivity() {
 
     override fun getFileType() = "video"
 
+    override fun onStart() {
+        super.onStart()
+        if (castDeviceName == null) {
+            startCastDiscovery()
+        }
+    }
+
+    override fun onStop() {
+        // don't keep searching (and holding the multicast lock) in background
+        stopCastDiscovery()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(refreshControls)
+        stopCastDiscovery()
+        if (CastingService.onStopRequested === castStopListener) {
+            CastingService.onStopRequested = null
+        }
         if (playerInitialized) {
             binding.videoPlayer.destroy()
+        }
+        if (castDeviceName != null) {
+            castDeviceName = null
+            CastingService.stop(this)
+            (application as VolumeManagerApp).setCastingActive(false)
         }
         super.onDestroy()
     }
 
     private fun loadCurrentFile(startPositionMs: Long? = null) {
         clearAbRepeat(showToast = false)
+        lastPositionMs = startPositionMs ?: 0L
         val filePath = fileViewerViewModel.filePath!!
         binding.textFileName.text = File(filePath).name
         val requiresUnsafeExport = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
@@ -268,7 +319,10 @@ class VideoPlayer : FileViewerActivity() {
     private fun updatePlaybackControls() {
         val duration = binding.videoPlayer.durationMs().coerceAtLeast(0)
         val position = binding.videoPlayer.currentPositionMs().coerceIn(0, duration.coerceAtLeast(0))
-        if (binding.videoPlayer.isPaused()) {
+        if (position > 0) {
+            lastPositionMs = position
+        }
+        if (binding.videoPlayer.isPaused() || castDeviceName != null) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -391,6 +445,10 @@ class VideoPlayer : FileViewerActivity() {
             disableSmoothSloMo()
             return
         }
+        if (castDeviceName != null) {
+            Toast.makeText(this, R.string.smooth_slo_mo_unavailable_casting, Toast.LENGTH_SHORT).show()
+            return
+        }
         if (currentPlaybackRate() >= 1f) {
             Toast.makeText(
                 this,
@@ -457,6 +515,111 @@ class VideoPlayer : FileViewerActivity() {
         binding.buttonSmoothSloMo.contentDescription = getString(
             if (smoothSloMoEnabled) R.string.smooth_slo_mo_on else R.string.smooth_slo_mo_off
         )
+    }
+
+    /**
+     * @return the running discovery, or null if LibVLC can't search for cast devices
+     */
+    private fun startCastDiscovery(): VlcRendererDiscovery? {
+        if (!playerInitialized || !sharedPrefs.getBoolean(PREF_UNSAFE_CAST, false)) {
+            return null
+        }
+        val discovery = rendererDiscovery ?: binding.videoPlayer.createRendererDiscovery() ?: return null
+        rendererDiscovery = discovery
+        return if (discovery.start()) discovery else null
+    }
+
+    private fun stopCastDiscovery() {
+        rendererDiscovery?.let {
+            it.onRenderersChanged = null
+            it.stop()
+        }
+        rendererDiscovery = null
+    }
+
+    private fun showCastDialog() {
+        if (!playerInitialized) {
+            return
+        }
+        val discovery = startCastDiscovery()
+        val renderers = ArrayList<RendererItem>()
+        val adapter = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
+        var dialog: AlertDialog? = null
+        val showRenderers: (List<RendererItem>) -> Unit = { items ->
+            renderers.clear()
+            renderers.addAll(items)
+            adapter.clear()
+            adapter.addAll(items.map { it.displayName })
+            dialog?.setTitle(if (items.isEmpty()) R.string.cast_searching else R.string.cast_to)
+        }
+        val builder = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.cast_searching)
+            .setAdapter(adapter) { _, which ->
+                renderers.getOrNull(which)?.let { startCasting(it) }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener {
+                discovery?.onRenderersChanged = null
+                if (castDeviceName != null) {
+                    // nothing left to search for until the picker is opened again
+                    stopCastDiscovery()
+                }
+            }
+        if (castDeviceName != null) {
+            builder.setNeutralButton(R.string.cast_stop) { _, _ ->
+                stopCasting(pausePlayback = false)
+            }
+        }
+        val shownDialog = builder.show()
+        dialog = shownDialog
+        if (discovery == null) {
+            shownDialog.setTitle(R.string.cast_unavailable)
+        } else {
+            showRenderers(discovery.currentRenderers())
+            discovery.onRenderersChanged = showRenderers
+        }
+    }
+
+    private fun startCasting(renderer: RendererItem) {
+        if (castDeviceName == renderer.displayName) {
+            return
+        }
+        if (smoothSloMoEnabled || smoothSloMoStarting) {
+            disableSmoothSloMo()
+        }
+        binding.videoPlayer.setRenderer(renderer)
+        castDeviceName = renderer.displayName
+        (application as VolumeManagerApp).setCastingActive(true)
+        CastingService.start(this, renderer.displayName)
+        updateCastUi()
+        updatePlaybackControls()
+    }
+
+    private fun stopCasting(pausePlayback: Boolean) {
+        if (castDeviceName == null) {
+            return
+        }
+        if (pausePlayback) {
+            binding.videoPlayer.pause()
+        }
+        binding.videoPlayer.setRenderer(null)
+        castDeviceName = null
+        CastingService.stop(this)
+        updateCastUi()
+        updatePlaybackControls()
+        // may close the volume (and finish this activity) if the app is in background
+        (application as VolumeManagerApp).setCastingActive(false)
+    }
+
+    private fun updateCastUi() {
+        val deviceName = castDeviceName
+        binding.castButton.setImageResource(
+            if (deviceName == null) R.drawable.icon_cast else R.drawable.icon_cast_connected
+        )
+        binding.castButton.contentDescription =
+            if (deviceName == null) getString(R.string.cast) else getString(R.string.casting_to, deviceName)
+        binding.castOverlay.visibility = if (deviceName == null) View.GONE else View.VISIBLE
+        binding.textCastDevice.text = deviceName?.let { getString(R.string.casting_to, it) }
     }
 
     private fun updateRepeatModeButton() {
@@ -679,6 +842,7 @@ class VideoPlayer : FileViewerActivity() {
         private const val PREF_SCALING_MODE = "videoScalingMode"
         private const val PREF_PLAYBACK_RATE = "videoPlaybackRate"
         private const val PREF_UNSAFE_EXTERNAL_OPEN = "usf_open"
+        private const val PREF_UNSAFE_CAST = "usf_cast"
         private const val REPEAT_MODE_OFF = 0
         private const val REPEAT_MODE_ONE = 1
         private const val REPEAT_MODE_ALL = 2

@@ -23,6 +23,7 @@ still be proposed upstream independently.
 - Playback-speed controls and optional Vulkan-accelerated Smooth Slo-Mo
 - Repeat, playlist and A/B repeat controls
 - Swipe brightness, volume and scrubbing gestures
+- Optional casting to Chromecast and Android TV devices (unsafe feature)
 - Secure range-based playback on Android 8.0 and newer
 - Explicit safety checks for legacy Android versions and large text files
 
@@ -93,6 +94,9 @@ Some available features are considered risky and are therefore disabled by defau
   <li><b>Grant write access:</b>
 
   Files opened with another applications can be modified by them. This applies to both previous unsafe features.</li>
+  <li><b>Allow casting videos:</b>
+
+  Show a cast button in the video player to stream videos to Chromecast and Android TV devices. While casting, the decrypted video is served over plain HTTP on the local network, so other devices on the network may be able to capture it. The volume is kept open while casting, even when the app goes in background or the screen is off. Casting requires the app to have the Internet permission.</li>
 </ul>
 
 ⁽¹⁾: These features can work in two ways: temporarily writing the plain file to disk (DroidFS internal storage) or sharing it via memory. By default, DroidFS will choose to keep the file only in memory as it's more secure, but will fallback to disk export if the file is too large to be held in memory. This behavior can be changed with the *"Export method"* parameter in the settings. Please note that some applications require the file to be stored on disk, and therefore do not work with memory-exported files.

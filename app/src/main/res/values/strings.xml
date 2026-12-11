@@ -352,4 +352,16 @@
     <string name="video_load_failed">Could not load this video.</string>
     <string name="video_legacy_unsafe_export_required">On Android 7.1 and older, video playback requires exporting the decrypted video to temporary memory or storage. To continue, enable “Allow opening files with other applications” under Unsafe Features.</string>
     <string name="clear">Clear</string>
+    <string name="cast">Cast</string>
+    <string name="cast_searching">Searching for cast devices…</string>
+    <string name="cast_to">Cast to</string>
+    <string name="cast_unavailable">Cast discovery is not available</string>
+    <string name="cast_stop">Stop casting</string>
+    <string name="casting_to">Casting to %s</string>
+    <string name="cast_failed">Casting failed. Playing on this device instead.</string>
+    <string name="cast_notification_channel">Casting</string>
+    <string name="cast_notification_text">The volume stays open while casting.</string>
+    <string name="smooth_slo_mo_unavailable_casting">Smooth Slo-Mo is not available while casting.</string>
+    <string name="usf_cast">Allow casting videos</string>
+    <string name="usf_cast_summary">Stream decrypted videos to Chromecast and Android TV devices on the local network</string>
 </resources>
