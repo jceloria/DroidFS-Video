@@ -21,7 +21,6 @@ import android.widget.FrameLayout
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.RendererItem
 import org.videolan.libvlc.util.VLCVideoLayout
 import sushi.hardcore.droidfs.BuildConfig
 import sushi.hardcore.droidfs.file_viewers.VlcMediaSource
@@ -49,7 +48,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
     private var libVlc: LibVLC? = null
     private var player: MediaPlayer? = null
     private var mediaSource: VlcMediaSource? = null
-    private var renderer: RendererItem? = null
+    private var castDevice: CastDevice? = null
     private var paused = true
     private var hasFile = false
     private var playbackAttemptActive = false
@@ -177,7 +176,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         }
         mediaSource?.close()
         mediaSource = null
-        renderer = null
+        castDevice = null
         playbackAttemptActive = false
         playbackStarted = false
         libVlc?.release()
@@ -186,7 +185,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         initialized = false
     }
 
-    fun load(source: VlcMediaSource, startPositionMs: Long? = null) {
+    fun load(source: VlcMediaSource, startPositionMs: Long? = null, startPaused: Boolean = false) {
         disableLiveSmoothSloMo()
         val vlc = checkNotNull(libVlc) { "LibVLC is not initialized" }
         val mediaPlayer = checkNotNull(player) { "LibVLC player is not initialized" }
@@ -207,6 +206,16 @@ class LibVlcPlayerView @JvmOverloads constructor(
                 // AVI in software so frames are presented in the correct display order.
                 media.setHWDecoderEnabled(!source.forceSoftwareVideoDecoder, false)
                 media.addOption(":file-caching=750")
+                if (startPaused) {
+                    media.addOption(":start-paused")
+                }
+                castDevice?.let { device ->
+                    // what LibVLC sets up itself when it is given one of its own renderer items
+                    media.addOption(":sout=#chromecast{ip=${device.host},port=${device.port}}")
+                    media.addOption(":demux-filter=cc_demux")
+                    media.addOption(":sout-keep")
+                    media.addOption(":no-sout-all")
+                }
                 mediaPlayer.media = media
             } finally {
                 media.release()
@@ -438,21 +447,15 @@ class LibVlcPlayerView @JvmOverloads constructor(
         player?.setTime(positionMs.coerceAtLeast(0))
     }
 
-    fun createRendererDiscovery(): VlcRendererDiscovery? {
-        return libVlc?.let { VlcRendererDiscovery(context, it) }
+    /**
+     * Sets the device to cast to, or null to play on this device. It is taken into
+     * account the next time a file is loaded.
+     */
+    fun setCastDevice(device: CastDevice?) {
+        castDevice = device
     }
 
-    fun setRenderer(item: RendererItem?) {
-        val mediaPlayer = player ?: return
-        if (renderer != null && item != null) {
-            // LibVLC 3 can't switch directly from one renderer to another
-            mediaPlayer.setRenderer(null)
-        }
-        mediaPlayer.setRenderer(item)
-        renderer = item
-    }
-
-    fun isCasting() = renderer != null
+    fun isCasting() = castDevice != null
 
     fun isPaused() = paused
     fun currentPositionMs() = player?.time?.coerceAtLeast(0) ?: 0
