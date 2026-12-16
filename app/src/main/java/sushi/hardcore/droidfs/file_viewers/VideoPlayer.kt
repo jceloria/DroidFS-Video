@@ -30,6 +30,7 @@ import sushi.hardcore.droidfs.widgets.PlayerControl
 import sushi.hardcore.droidfs.widgets.PlayerControlFeedbackListener
 import sushi.hardcore.droidfs.vlc.CastDevice
 import sushi.hardcore.droidfs.vlc.CastDiscovery
+import sushi.hardcore.droidfs.vlc.CastReceiver
 import sushi.hardcore.droidfs.vlc.VlcScalingMode
 import java.io.File
 import kotlin.math.roundToInt
@@ -49,6 +50,8 @@ class VideoPlayer : FileViewerActivity() {
     private var abEndMs: Long? = null
     private var castDiscovery: CastDiscovery? = null
     private var castDeviceName: String? = null
+    // incremented each time casting is started or stopped
+    private var castRequest = 0
     private var lastPositionMs = 0L
     private val castStopListener = { stopCasting(pausePlayback = true) }
 
@@ -655,7 +658,7 @@ class VideoPlayer : FileViewerActivity() {
     }
 
     private fun startCasting(device: CastDevice) {
-        if (binding.videoPlayer.isCasting() && castDeviceName == device.name) {
+        if (castDeviceName == device.name) {
             return
         }
         if (smoothSloMoEnabled || smoothSloMoStarting) {
@@ -663,15 +666,29 @@ class VideoPlayer : FileViewerActivity() {
         }
         val positionMs = binding.videoPlayer.currentPositionMs()
         Log.i(CAST_LOG_TAG, "start casting to ${device.name} at ${device.host}:${device.port}, position=$positionMs")
-        binding.videoPlayer.setCastDevice(device)
+        binding.videoPlayer.pause()
+        val request = ++castRequest
         castDeviceName = device.name
         rememberCastDevice(device)
         (application as VolumeManagerApp).setCastingActive(true)
         CastingService.start(this, device.name)
         updateCastUi()
-        // the cast output is set up when a file is loaded
-        loadCurrentFile(positionMs.takeIf { it > 0 })
         updatePlaybackControls()
+        lifecycleScope.launch {
+            // LibVLC would join a cast app left running on the device by an earlier
+            // session, which may not answer anymore: always start from a new one
+            withContext(Dispatchers.IO) {
+                CastReceiver.closeMediaReceiver(device.host, device.port)
+            }
+            if (isFinishing || isDestroyed || request != castRequest) {
+                // casting was stopped or restarted in the meantime
+                return@launch
+            }
+            binding.videoPlayer.setCastDevice(device)
+            // the cast output is set up when a file is loaded
+            loadCurrentFile(positionMs.takeIf { it > 0 })
+            updatePlaybackControls()
+        }
     }
 
     /**
@@ -688,6 +705,7 @@ class VideoPlayer : FileViewerActivity() {
         }
         binding.videoPlayer.setCastDevice(null)
         castDeviceName = null
+        castRequest++
         CastingService.stop(this)
         updateCastUi()
         if (!isFinishing) {
