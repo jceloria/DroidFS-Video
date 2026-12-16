@@ -49,6 +49,8 @@ class LibVlcPlayerView @JvmOverloads constructor(
     private var player: MediaPlayer? = null
     private var mediaSource: VlcMediaSource? = null
     private var castDevice: CastDevice? = null
+    // the device the loaded file is cast to
+    private var activeCastDevice: CastDevice? = null
     private var paused = true
     private var hasFile = false
     private var playbackAttemptActive = false
@@ -177,6 +179,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         mediaSource?.close()
         mediaSource = null
         castDevice = null
+        activeCastDevice = null
         playbackAttemptActive = false
         playbackStarted = false
         libVlc?.release()
@@ -189,9 +192,21 @@ class LibVlcPlayerView @JvmOverloads constructor(
         disableLiveSmoothSloMo()
         val vlc = checkNotNull(libVlc) { "LibVLC is not initialized" }
         val mediaPlayer = checkNotNull(player) { "LibVLC player is not initialized" }
-        mediaPlayer.stop()
-        mediaSource?.close()
+        // Stopping the player ends the cast session: the TV would go back to its home
+        // screen and start the cast app again for each file. When the next file goes to
+        // the same device, replace the media instead, which keeps the session.
+        val keepCastSession = castDevice != null && castDevice == activeCastDevice
+        if (!keepCastSession) {
+            mediaPlayer.stop()
+        }
+        // if the player wasn't stopped, it reads the previous file until its media is replaced
+        var previousSource = mediaSource
         mediaSource = null
+        activeCastDevice = null
+        if (!keepCastSession) {
+            previousSource?.close()
+            previousSource = null
+        }
         hasFile = false
         paused = true
         playbackAttemptActive = false
@@ -217,13 +232,21 @@ class LibVlcPlayerView @JvmOverloads constructor(
                     media.addOption(":no-sout-all")
                 }
                 mediaPlayer.media = media
+                previousSource?.close()
+                previousSource = null
             } finally {
                 media.release()
             }
             mediaSource = source
+            activeCastDevice = castDevice
             playbackAttemptActive = true
             mediaPlayer.play()
         } catch (e: Exception) {
+            if (previousSource != null) {
+                // the media wasn't replaced: stop reading the previous file before closing it
+                mediaPlayer.stop()
+                previousSource.close()
+            }
             mediaSource = null
             playbackAttemptActive = false
             throw e
