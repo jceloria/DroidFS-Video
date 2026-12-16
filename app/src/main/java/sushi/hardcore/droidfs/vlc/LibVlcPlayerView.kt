@@ -30,6 +30,7 @@ import sushi.hardcore.droidfs.widgets.PlayerControlFeedbackListener
 import sushi.hardcore.droidfs.widgets.PlayerGestureTarget
 import sushi.hardcore.droidfs.widgets.PlayerSystemGestureController
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -48,6 +49,9 @@ class LibVlcPlayerView @JvmOverloads constructor(
     private var libVlc: LibVLC? = null
     private var player: MediaPlayer? = null
     private var mediaSource: VlcMediaSource? = null
+    private var castDevice: CastDevice? = null
+    // the device the loaded file is cast to
+    private var activeCastDevice: CastDevice? = null
     private var paused = true
     private var hasFile = false
     private var playbackAttemptActive = false
@@ -97,19 +101,37 @@ class LibVlcPlayerView @JvmOverloads constructor(
         feedbackListener = { controlFeedbackListener }
     )
 
-    fun initialize(appContext: Context) {
+    fun initialize(appContext: Context, verboseLogging: Boolean = false) {
         if (initialized) {
             return
         }
         val options = arrayListOf(
             "--no-video-title-show",
             "--audio-time-stretch",
-            "--file-caching=750"
+            "--file-caching=750",
+            // keep the cast session alive between playlist items
+            "--sout-keep",
+            // no LibVLC dialog provider is registered, so this question would always fail the cast
+            "--sout-chromecast-show-perf-warning=0"
         )
+        if (verboseLogging) {
+            // cast diagnostics: LibVLC's debug messages go to the app's own logcat
+            options.add("-vv")
+        }
         val vlc = LibVLC(appContext, options)
         val mediaPlayer = MediaPlayer(vlc)
         mediaPlayer.attachViews(this, null, false, false)
         mediaPlayer.setEventListener { event ->
+            if (castDevice != null) {
+                when (event.type) {
+                    MediaPlayer.Event.Opening -> Log.i(CAST_TAG, "event: opening")
+                    MediaPlayer.Event.Playing -> Log.i(CAST_TAG, "event: playing")
+                    MediaPlayer.Event.Paused -> Log.i(CAST_TAG, "event: paused")
+                    MediaPlayer.Event.Stopped -> Log.i(CAST_TAG, "event: stopped")
+                    MediaPlayer.Event.EndReached -> Log.i(CAST_TAG, "event: end reached, started=$playbackStarted")
+                    MediaPlayer.Event.EncounteredError -> Log.i(CAST_TAG, "event: error")
+                }
+            }
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
                     hasFile = true
@@ -171,6 +193,8 @@ class LibVlcPlayerView @JvmOverloads constructor(
         }
         mediaSource?.close()
         mediaSource = null
+        castDevice = null
+        activeCastDevice = null
         playbackAttemptActive = false
         playbackStarted = false
         libVlc?.release()
@@ -179,18 +203,33 @@ class LibVlcPlayerView @JvmOverloads constructor(
         initialized = false
     }
 
-    fun load(source: VlcMediaSource, startPositionMs: Long? = null) {
+    fun load(source: VlcMediaSource, startPositionMs: Long? = null, startPaused: Boolean = false) {
         disableLiveSmoothSloMo()
         val vlc = checkNotNull(libVlc) { "LibVLC is not initialized" }
         val mediaPlayer = checkNotNull(player) { "LibVLC player is not initialized" }
-        mediaPlayer.stop()
-        mediaSource?.close()
+        // Stopping the player ends the cast session: the TV would go back to its home
+        // screen and start the cast app again for each file. When the next file goes to
+        // the same device, replace the media instead, which keeps the session.
+        val keepCastSession = castDevice != null && castDevice == activeCastDevice
+        if (!keepCastSession) {
+            mediaPlayer.stop()
+        }
+        // if the player wasn't stopped, it reads the previous file until its media is replaced
+        var previousSource = mediaSource
         mediaSource = null
+        activeCastDevice = null
+        if (!keepCastSession) {
+            previousSource?.close()
+            previousSource = null
+        }
         hasFile = false
         paused = true
         playbackAttemptActive = false
         playbackStarted = false
-        pendingStartPositionMs = startPositionMs
+        // A seek while the cast device is still loading the stream can make it give up:
+        // when casting, the start position is given to LibVLC with the file instead.
+        val castStartPositionMs = startPositionMs?.takeIf { castDevice != null && it > 0 }
+        pendingStartPositionMs = if (castStartPositionMs == null) startPositionMs else null
 
         try {
             val media = Media(vlc, source.fileDescriptor)
@@ -200,14 +239,36 @@ class LibVlcPlayerView @JvmOverloads constructor(
                 // AVI in software so frames are presented in the correct display order.
                 media.setHWDecoderEnabled(!source.forceSoftwareVideoDecoder, false)
                 media.addOption(":file-caching=750")
+                if (startPaused) {
+                    media.addOption(":start-paused")
+                }
+                castDevice?.let { device ->
+                    Log.i(CAST_TAG, "loading for ${device.host}:${device.port}, keepSession=$keepCastSession, start=$castStartPositionMs")
+                    // what LibVLC sets up itself when it is given one of its own renderer items
+                    media.addOption(":sout=#chromecast{ip=${device.host},port=${device.port}}")
+                    media.addOption(":demux-filter=cc_demux")
+                    media.addOption(":sout-keep")
+                    media.addOption(":no-sout-all")
+                    if (castStartPositionMs != null) {
+                        media.addOption(String.format(Locale.US, ":start-time=%.3f", castStartPositionMs / 1000.0))
+                    }
+                }
                 mediaPlayer.media = media
+                previousSource?.close()
+                previousSource = null
             } finally {
                 media.release()
             }
             mediaSource = source
+            activeCastDevice = castDevice
             playbackAttemptActive = true
             mediaPlayer.play()
         } catch (e: Exception) {
+            if (previousSource != null) {
+                // the media wasn't replaced: stop reading the previous file before closing it
+                mediaPlayer.stop()
+                previousSource.close()
+            }
             mediaSource = null
             playbackAttemptActive = false
             throw e
@@ -430,6 +491,17 @@ class LibVlcPlayerView @JvmOverloads constructor(
     fun seekTo(positionMs: Long) {
         player?.setTime(positionMs.coerceAtLeast(0))
     }
+
+    /**
+     * Sets the device to cast to, or null to play on this device. It is taken into
+     * account the next time a file is loaded.
+     */
+    fun setCastDevice(device: CastDevice?) {
+        Log.i(CAST_TAG, "cast device set to ${device?.host}:${device?.port} (${device?.name})")
+        castDevice = device
+    }
+
+    fun isCasting() = castDevice != null
 
     fun isPaused() = paused
     fun currentPositionMs() = player?.time?.coerceAtLeast(0) ?: 0
@@ -770,6 +842,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         private const val SMOOTH_START_TIMEOUT_MS = 8_000L
         private const val RATE_EPSILON = 0.001f
         private const val DIAGNOSTIC_TAG = "DroidFSSmoothDiag"
+        private const val CAST_TAG = "DroidFSCast"
     }
 }
 
