@@ -101,7 +101,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         feedbackListener = { controlFeedbackListener }
     )
 
-    fun initialize(appContext: Context) {
+    fun initialize(appContext: Context, verboseLogging: Boolean = false) {
         if (initialized) {
             return
         }
@@ -114,10 +114,24 @@ class LibVlcPlayerView @JvmOverloads constructor(
             // no LibVLC dialog provider is registered, so this question would always fail the cast
             "--sout-chromecast-show-perf-warning=0"
         )
+        if (verboseLogging) {
+            // cast diagnostics: LibVLC's debug messages go to the app's own logcat
+            options.add("-vv")
+        }
         val vlc = LibVLC(appContext, options)
         val mediaPlayer = MediaPlayer(vlc)
         mediaPlayer.attachViews(this, null, false, false)
         mediaPlayer.setEventListener { event ->
+            if (castDevice != null) {
+                when (event.type) {
+                    MediaPlayer.Event.Opening -> Log.i(CAST_TAG, "event: opening")
+                    MediaPlayer.Event.Playing -> Log.i(CAST_TAG, "event: playing")
+                    MediaPlayer.Event.Paused -> Log.i(CAST_TAG, "event: paused")
+                    MediaPlayer.Event.Stopped -> Log.i(CAST_TAG, "event: stopped")
+                    MediaPlayer.Event.EndReached -> Log.i(CAST_TAG, "event: end reached, started=$playbackStarted")
+                    MediaPlayer.Event.EncounteredError -> Log.i(CAST_TAG, "event: error")
+                }
+            }
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
                     hasFile = true
@@ -229,6 +243,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
                     media.addOption(":start-paused")
                 }
                 castDevice?.let { device ->
+                    Log.i(CAST_TAG, "loading for ${device.host}:${device.port}, keepSession=$keepCastSession, start=$castStartPositionMs")
                     // what LibVLC sets up itself when it is given one of its own renderer items
                     media.addOption(":sout=#chromecast{ip=${device.host},port=${device.port}}")
                     media.addOption(":demux-filter=cc_demux")
@@ -482,6 +497,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
      * account the next time a file is loaded.
      */
     fun setCastDevice(device: CastDevice?) {
+        Log.i(CAST_TAG, "cast device set to ${device?.host}:${device?.port} (${device?.name})")
         castDevice = device
     }
 
@@ -826,6 +842,7 @@ class LibVlcPlayerView @JvmOverloads constructor(
         private const val SMOOTH_START_TIMEOUT_MS = 8_000L
         private const val RATE_EPSILON = 0.001f
         private const val DIAGNOSTIC_TAG = "DroidFSSmoothDiag"
+        private const val CAST_TAG = "DroidFSCast"
     }
 }
 

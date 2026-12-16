@@ -1,10 +1,13 @@
 package sushi.hardcore.droidfs.file_viewers
 
+import android.content.ContentValues
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.widget.ArrayAdapter
@@ -110,6 +113,10 @@ class VideoPlayer : FileViewerActivity() {
         binding.castButton.setOnClickListener {
             showCastDialog()
         }
+        binding.castButton.setOnLongClickListener {
+            saveCastLog()
+            true
+        }
         binding.rotateButton.setOnClickListener {
             orientationLocked = true
             requestedOrientation =
@@ -174,7 +181,10 @@ class VideoPlayer : FileViewerActivity() {
         })
 
         try {
-            binding.videoPlayer.initialize(applicationContext)
+            binding.videoPlayer.initialize(
+                applicationContext,
+                verboseLogging = sharedPrefs.getBoolean(PREF_UNSAFE_CAST, false)
+            )
             playerInitialized = true
             binding.videoPlayer.setScalingMode(currentScalingMode())
             binding.videoPlayer.setPlaybackRate(currentPlaybackRate())
@@ -557,6 +567,46 @@ class VideoPlayer : FileViewerActivity() {
             .apply()
     }
 
+    /**
+     * Cast diagnostics: saves the app's own log, with LibVLC's messages, to the
+     * Downloads folder. To be removed once casting is reliable.
+     */
+    private fun saveCastLog() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Toast.makeText(this, "Saving the cast log needs Android 10 or newer", Toast.LENGTH_LONG).show()
+            return
+        }
+        lifecycleScope.launch {
+            val fileName = "droidfs-cast-log-${System.currentTimeMillis()}.txt"
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "threadtime", "-t", "20000"))
+                    val log = process.inputStream.use { it.readBytes() }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    val output = uri?.let { contentResolver.openOutputStream(it) }
+                    if (output == null) {
+                        false
+                    } else {
+                        output.use { it.write(log) }
+                        true
+                    }
+                } catch (e: Exception) {
+                    Log.e(CAST_LOG_TAG, "saving the cast log failed", e)
+                    false
+                }
+            }
+            Toast.makeText(
+                this@VideoPlayer,
+                if (saved) "Cast log saved to Downloads: $fileName" else "The cast log could not be saved",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     private fun showCastDialog() {
         if (!playerInitialized) {
             return
@@ -612,6 +662,7 @@ class VideoPlayer : FileViewerActivity() {
             disableSmoothSloMo()
         }
         val positionMs = binding.videoPlayer.currentPositionMs()
+        Log.i(CAST_LOG_TAG, "start casting to ${device.name} at ${device.host}:${device.port}, position=$positionMs")
         binding.videoPlayer.setCastDevice(device)
         castDeviceName = device.name
         rememberCastDevice(device)
@@ -631,6 +682,7 @@ class VideoPlayer : FileViewerActivity() {
             return
         }
         val positionMs = resumePositionMs ?: binding.videoPlayer.currentPositionMs()
+        Log.i(CAST_LOG_TAG, "stop casting, pause=$pausePlayback, position=$positionMs, afterError=${resumePositionMs != null}")
         if (pausePlayback) {
             binding.videoPlayer.pause()
         }
@@ -880,6 +932,7 @@ class VideoPlayer : FileViewerActivity() {
         private const val PREF_UNSAFE_EXTERNAL_OPEN = "usf_open"
         private const val PREF_UNSAFE_CAST = "usf_cast"
         private const val PREF_KNOWN_CAST_DEVICES = "castKnownDevices"
+        private const val CAST_LOG_TAG = "DroidFSCast"
         private const val MAX_KNOWN_CAST_DEVICES = 8
         private const val REPEAT_MODE_OFF = 0
         private const val REPEAT_MODE_ONE = 1
