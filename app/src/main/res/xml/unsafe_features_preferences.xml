@@ -71,6 +71,18 @@
 
     </PreferenceCategory>
 
+    <PreferenceCategory android:title="@string/cast">
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:icon="@drawable/icon_cast"
+            android:key="usf_cast"
+            android:title="@string/usf_cast"
+            android:summary="@string/usf_cast_summary"
+            app:widgetLayout="@layout/preference_widget_material_switch" />
+
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="@string/saf">
 
         <SwitchPreferenceCompat
