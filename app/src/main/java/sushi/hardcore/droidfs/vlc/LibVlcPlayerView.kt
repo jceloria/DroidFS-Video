@@ -30,6 +30,7 @@ import sushi.hardcore.droidfs.widgets.PlayerControlFeedbackListener
 import sushi.hardcore.droidfs.widgets.PlayerGestureTarget
 import sushi.hardcore.droidfs.widgets.PlayerSystemGestureController
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -211,7 +212,10 @@ class LibVlcPlayerView @JvmOverloads constructor(
         paused = true
         playbackAttemptActive = false
         playbackStarted = false
-        pendingStartPositionMs = startPositionMs
+        // A seek while the cast device is still loading the stream can make it give up:
+        // when casting, the start position is given to LibVLC with the file instead.
+        val castStartPositionMs = startPositionMs?.takeIf { castDevice != null && it > 0 }
+        pendingStartPositionMs = if (castStartPositionMs == null) startPositionMs else null
 
         try {
             val media = Media(vlc, source.fileDescriptor)
@@ -230,6 +234,9 @@ class LibVlcPlayerView @JvmOverloads constructor(
                     media.addOption(":demux-filter=cc_demux")
                     media.addOption(":sout-keep")
                     media.addOption(":no-sout-all")
+                    if (castStartPositionMs != null) {
+                        media.addOption(String.format(Locale.US, ":start-time=%.3f", castStartPositionMs / 1000.0))
+                    }
                 }
                 mediaPlayer.media = media
                 previousSource?.close()
